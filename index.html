@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Capture Attendance Photo</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; }
+  .app { display: flex; flex-direction: column; height: 100%; max-width: 640px; margin: 0 auto; padding: 12px; gap: 10px; }
+  h1 { font-size: 1.05rem; margin: 4px 0; text-align: center; font-weight: 600; }
+  .stage { position: relative; flex: 1 1 auto; min-height: 0; border-radius: 18px; overflow: hidden; background: #000; display: grid; place-items: center; }
+  video, img#shot { width: 100%; height: 100%; object-fit: cover; }
+  video.mirror { transform: scaleX(-1); }
+  .msg { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 20px; color: #cbd5e1; font-size: .95rem; }
+  .msg.err { color: #fca5a5; }
+  .bar { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; padding-bottom: env(safe-area-inset-bottom); }
+  button { border: 0; border-radius: 14px; padding: .8rem 1.3rem; font-size: 1rem; font-weight: 600; color: #fff; cursor: pointer; }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  .primary { background: linear-gradient(135deg, #0ea5e9, #6366f1); }
+  .ok { background: linear-gradient(135deg, #22c55e, #14b8a6); }
+  .ghost { background: #334155; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div class="app">
+  <h1>Take your attendance photo</h1>
+  <div class="stage">
+    <video id="video" autoplay playsinline muted></video>
+    <img id="shot" class="hidden" alt="Captured photo">
+    <div id="msg" class="msg">Starting camera&hellip; please allow camera access.</div>
+  </div>
+  <canvas id="canvas" class="hidden"></canvas>
+  <div class="bar">
+    <button id="switch" class="ghost hidden" type="button">Switch camera</button>
+    <button id="capture" class="primary" type="button" disabled>Capture</button>
+    <button id="retake" class="ghost hidden" type="button">Retake</button>
+    <button id="use" class="ok hidden" type="button">Use this photo</button>
+    <button id="cancel" class="ghost" type="button">Cancel</button>
+  </div>
+</div>
+
+<script>
+(function () {
+  var MSG_PHOTO = 'kothari-camera-photo';
+  var MSG_CANCEL = 'kothari-camera-cancel';
+  var MSG_READY = 'kothari-camera-ready';
+  var MAX_W = 960, QUALITY = 0.8;
+
+  var $ = function (id) { return document.getElementById(id); };
+  var video = $('video'), shot = $('shot'), msg = $('msg'), canvas = $('canvas');
+  var stream = null, facing = 'user', dataUrl = null;
+
+  function send(payload) {
+    if (window.opener && !window.opener.closed) { window.opener.postMessage(payload, '*'); return true; }
+    return false;
+  }
+  function showMsg(text, isErr) { msg.textContent = text; msg.className = 'msg' + (isErr ? ' err' : ''); msg.classList.remove('hidden'); }
+  function hideMsg() { msg.classList.add('hidden'); }
+
+  function stop() { if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; } }
+
+  function start() {
+    stop();
+    dataUrl = null;
+    shot.classList.add('hidden'); video.classList.remove('hidden');
+    ['retake', 'use'].forEach(function (i) { $(i).classList.add('hidden'); });
+    $('capture').classList.remove('hidden'); $('capture').disabled = true;
+    showMsg('Starting camera… please allow camera access.');
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showMsg('This browser cannot access the camera. Please use Chrome, Edge or Safari over https.', true); return;
+    }
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 960 } }, audio: false })
+      .then(function (s) {
+        stream = s; video.srcObject = s;
+        video.classList.toggle('mirror', facing === 'user');
+        return video.play();
+      })
+      .then(function () {
+        hideMsg(); $('capture').disabled = false;
+        navigator.mediaDevices.enumerateDevices().then(function (d) {
+          if (d.filter(function (x) { return x.kind === 'videoinput'; }).length > 1) $('switch').classList.remove('hidden');
+        });
+      })
+      .catch(function (e) {
+        var denied = e && (e.name === 'NotAllowedError' || e.name === 'SecurityError');
+        showMsg(denied ? 'Camera access was blocked. Click the camera icon in the address bar, allow access, then press Retake.'
+                       : 'Could not start the camera: ' + (e && e.message ? e.message : e), true);
+        $('capture').classList.add('hidden'); $('retake').classList.remove('hidden');
+      });
+  }
+
+  $('capture').onclick = function () {
+    var w = video.videoWidth, h = video.videoHeight;
+    if (!w || !h) return;
+    var scale = Math.min(1, MAX_W / w);
+    canvas.width = Math.round(w * scale); canvas.height = Math.round(h * scale);
+    var ctx = canvas.getContext('2d');
+    if (facing === 'user') { ctx.translate(canvas.width, 0); ctx.scale(-1, 1); } // same as the mirrored preview
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    dataUrl = canvas.toDataURL('image/jpeg', QUALITY);
+    shot.src = dataUrl; shot.classList.remove('hidden'); video.classList.add('hidden');
+    stop();
+    $('capture').classList.add('hidden'); $('switch').classList.add('hidden');
+    $('retake').classList.remove('hidden'); $('use').classList.remove('hidden');
+  };
+  $('retake').onclick = start;
+  $('switch').onclick = function () { facing = facing === 'user' ? 'environment' : 'user'; start(); };
+  $('use').onclick = function () {
+    if (!dataUrl) return;
+    if (send({ type: MSG_PHOTO, dataUrl: dataUrl })) { window.close(); }
+    else { showMsg('Lost connection to the attendance app. Close this window and try again.', true); }
+  };
+  $('cancel').onclick = function () { send({ type: MSG_CANCEL }); stop(); window.close(); };
+  window.addEventListener('beforeunload', stop);
+
+  send({ type: MSG_READY });
+  start();
+})();
+</script>
+</body>
+</html>
